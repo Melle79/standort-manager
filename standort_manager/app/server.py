@@ -134,7 +134,10 @@ def twofactor():
 @app.route("/api/account/resend", methods=["POST"])
 def resend():
     daten = request.get_json(silent=True) or {}
-    return jsonify({"ok": account.request_new_code(daten.get("username"))})
+    ergebnis = account.request_new_code(daten.get("username"))
+    if ergebnis.get("state") == "ready":
+        tracker.poll_now()
+    return jsonify(ergebnis)
 
 
 @app.route("/api/account/logout", methods=["POST"])

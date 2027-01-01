@@ -236,6 +236,7 @@ function verdrahteAnmeldung() {
 
   $('code-senden').onclick = async () => {
     zeigeFehler(null);
+    $('code-senden').disabled = true;
     try {
       await sende('account/2fa', {
         code: $('code').value,
@@ -247,10 +248,26 @@ function verdrahteAnmeldung() {
       await aktualisiere();
     } catch (err) {
       zeigeFehler(err.message);
+    } finally {
+      $('code-senden').disabled = false;
     }
   };
 
-  $('code-neu').onclick = () => sende('account/resend');
+  $('code-neu').onclick = async () => {
+    zeigeFehler(null);
+    $('code-neu').disabled = true;
+    try {
+      const antwort = await sende('account/resend',
+        { username: Zustand.status?.apple?.username });
+      await aktualisiere();
+      if (antwort.ok) melde(I18n.t('account.twofactor_resent'));
+      else zeigeFehler(antwort.error_key || 'error.code_not_sent');
+    } catch (err) {
+      zeigeFehler(err.message);
+    } finally {
+      $('code-neu').disabled = false;
+    }
+  };
 
   $('code').addEventListener('keydown', (ev) => {
     if (ev.key === 'Enter') $('code-senden').click();

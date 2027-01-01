@@ -8,7 +8,7 @@ RUN apk add --no-cache python3 py3-pip py3-cryptography \
         flask \
         requests \
         paho-mqtt \
-        "pyicloud>=2.7.0" \
+        "pyicloud==2026.12.7" \
         rich \
         websocket-client
 
