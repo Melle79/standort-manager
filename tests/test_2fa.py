@@ -21,6 +21,10 @@ class FakeApi:
         self.requires_2sa = False
         self.is_trusted_session = False
         self.devices = []
+        self.two_factor_delivery_method = "trusted_device"
+
+    def request_2fa_code(self):
+        return True
 
     def validate_2fa_code(self, code):
         if code == "123456":

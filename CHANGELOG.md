@@ -1,5 +1,20 @@
 # Änderungsverlauf
 
+## 0.6.7 – 01.01.2027
+
+**„Neuen Code anfordern“ fordert jetzt wirklich einen neuen Code an.**
+
+Bisher schickte Apple je Anmeldung genau einen Code. Verlangte Apple ihn nach
+einem Neustart, ging er unbeaufsichtigt raus und war verfallen, bis jemand das
+Add-on öffnete. Der Knopf meldete Erfolg, ohne Apple noch einmal zu fragen.
+
+* Der Knopf beginnt die Anmeldung von vorn und löst damit einen frischen Code
+  aus, höchstens einen je Minute. Klappt es nicht, steht der Grund da.
+* Das Protokoll zeigt, ob der Code an die Geräte oder per SMS geht.
+* Mehrfaches Tippen auf „Bestätigen“ reicht den Code nur einmal ein.
+* Auch ein Code aus den iPhone-Einstellungen wird angenommen.
+* pyicloud 2026.12.7: erkennt Codes an, die Apple mit einem 409 bestätigt.
+
 ## 0.6.5 – 17.11.2026
 
 **Stillstand auch als Reparaturmeldung — wenn Spook installiert ist.**

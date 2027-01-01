@@ -55,6 +55,10 @@ class FakeApi:
         self.requires_2sa = False
         self.is_trusted_session = True
         self.devices = FakeDevices(self)
+        self.two_factor_delivery_method = "trusted_device"
+
+    def request_2fa_code(self):
+        return True
 
 
 apple.PyiCloudService = FakeApi

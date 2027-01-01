@@ -20,9 +20,11 @@ from pyicloud.exceptions import (
     PyiCloud2FARequiredException,
     PyiCloud2SARequiredException,
     PyiCloudAPIResponseException,
+    PyiCloudException,
     PyiCloudFailedLoginException,
     PyiCloudServiceNotActivatedException,
     PyiCloudServiceUnavailable,
+    PyiCloudTrustedDeviceChallengeRequiredException,
 )
 
 import ha
@@ -75,6 +77,9 @@ WIEDERANMELDUNG_PAUSE = 300
 # würde Dauerprobieren das Apple-Konto sperren.
 WIEDERANMELDUNG_MAX_PAUSE = 3600
 WIEDERANMELDUNG_MAX_VERSUCHE = 6
+# Mindestabstand zwischen zwei angeforderten Codes. Apple sperrt den Versand
+# nach wenigen Anfragen für Stunden - ungeduldiges Tippen darf das nicht auslösen.
+CODE_PAUSE = 60
 # Nach einer gescheiterten Abfrage nicht im 15-Sekunden-Takt weiterfragen.
 FEHLERPAUSE_START = 60
 FEHLERPAUSE_MAX = 900
@@ -101,6 +106,8 @@ class AppleAccount:
         # werden darf also auch erst dann.
         self._pending_password: str | None = None
         self._pending_store: bool = True
+        self._letzter_code = 0.0
+        self._code_gesendet = False
         # Wann zuletzt selbst neu angemeldet wurde - gegen Dauerversuche.
         self._letzte_wiederanmeldung = 0.0
         self._wiederanmeldungen = 0
@@ -201,6 +208,7 @@ class AppleAccount:
                 self.state = STATE_TWOFACTOR
                 self.error_key = None
                 events.add("event.twofactor_required", "warning")
+                self._code_gesendet = self._code_unterwegs()
                 # Nur melden, wenn die App von sich aus angemeldet hat.
                 # Bei einer Anmeldung über die Oberfläche sitzt jemand
                 # davor und sieht die Code-Abfrage ohnehin.
@@ -226,8 +234,12 @@ class AppleAccount:
             if not self._api:
                 self.error_key = "error.not_logged_in"
                 return self.status()
+            if self.state != STATE_TWOFACTOR:
+                # Doppelt getippt: Der Code ist schon angenommen, ein zweites
+                # Einreichen zählte bei Apple als Fehlversuch.
+                return self.status()
             try:
-                ok = self._api.validate_2fa_code(code)
+                ok = self._code_pruefen(code)
             except PyiCloudAPIResponseException as err:
                 self.error_key = "error.apple_unavailable"
                 events.add("event.login_failed", "error",
@@ -264,14 +276,72 @@ class AppleAccount:
             events.add("event.login_ok", "info", user=self.username or "")
             return self.status()
 
-    def request_new_code(self) -> bool:
+    def _code_pruefen(self, code: str) -> bool:
+        """Den Code einreichen - auch einen, den das iPhone selbst anzeigt.
+
+        Ein Code aus den iPhone-Einstellungen gehört nicht zur laufenden
+        Anfrage und fällt auf deren Weg durch. Für ihn hat Apple einen
+        zweiten.
+        """
+        per_sms = self._api.two_factor_delivery_method == "sms"
+        try:
+            if self._api.validate_2fa_code(code):
+                return True
+        except PyiCloudTrustedDeviceChallengeRequiredException as err:
+            log.info("Code passt nicht zur laufenden Anfrage: %s", _klartext(err))
+        else:
+            if not per_sms:
+                return False
+        self._api.use_existing_trusted_device_code()
+        return bool(self._api.validate_2fa_code(code))
+
+    def _code_unterwegs(self) -> bool:
+        """Festhalten, ob und auf welchem Weg Apple einen Code schickt.
+
+        Beim Anmelden fordert pyicloud den Code schon selbst an, verschluckt
+        aber einen Fehlschlag. Ist die Anfrage unterwegs, schickt dieser
+        Aufruf keine zweite; sonst holt er sie nach und nennt den Grund.
+        """
+        self._letzter_code = time.time()
+        grund = "?"
+        try:
+            if self._api.request_2fa_code():
+                if self._api.two_factor_delivery_method == "sms":
+                    events.add("event.code_sent_sms", "info")
+                else:
+                    events.add("event.code_sent_device", "info")
+                return True
+            grund = self._api.two_factor_delivery_method
+        except PyiCloudException as err:
+            grund = _klartext(err)
+        events.add("event.code_not_sent", "error", reason=grund)
+        return False
+
+    def request_new_code(self) -> dict:
+        """Einen wirklich neuen Code anfordern.
+
+        pyicloud schickt je Anmeldung nur einen Code: request_2fa_code()
+        meldet danach Erfolg, ohne Apple noch einmal zu fragen. Nach einem
+        unbeaufsichtigten Neustart war der Code längst verfallen und der
+        Knopf wirkungslos - also von vorn anmelden.
+        """
         with self._lock:
-            if not self._api:
-                return False
-            try:
-                return bool(self._api.request_2fa_code())
-            except PyiCloudAPIResponseException:
-                return False
+            if self.state != STATE_TWOFACTOR:
+                return {"ok": False, "error_key": "error.not_logged_in"}
+            if time.time() - self._letzter_code < CODE_PAUSE:
+                return {"ok": False, "error_key": "error.code_wait"}
+            _, gespeichert = store.credentials(self.username)
+            passwort = self._pending_password or gespeichert
+            if not self.username or not passwort:
+                return {"ok": False, "error_key": "error.not_logged_in"}
+            self._letzter_code = time.time()
+            ergebnis = self.login(self.username, passwort,
+                                  store_password=self._pending_store)
+            if ergebnis["state"] == STATE_ERROR:
+                return {"ok": False, "error_key": self.error_key}
+            if ergebnis["state"] == STATE_TWOFACTOR and not self._code_gesendet:
+                return {"ok": False, "error_key": "error.code_not_sent"}
+            return {"ok": True, "state": ergebnis["state"]}
 
     def logout(self, forget: bool = False) -> None:
         with self._lock:
@@ -621,7 +691,7 @@ class AccountManager:
                    trust: bool = True) -> dict:
         return self.konto(username).submit_2fa(code, trust)
 
-    def request_new_code(self, username: str | None = None) -> bool:
+    def request_new_code(self, username: str | None = None) -> dict:
         return self.konto(username).request_new_code()
 
     def logout(self, username: str | None = None, forget: bool = False) -> None:
